@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
-import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos, tiempoMuertoSeconds, tiempoPorOperador } from '../lib/time';
-import choferes from '../lib/choferes';
+import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos, tiempoMuertoSeconds, tiempoPorOperador, segundosHabilesEntre } from '../lib/time';
 
 const badgeClass = { corriendo: 'badge-corriendo', pausado: 'badge-pausado', finalizado: 'badge-finalizado' };
 const badgeText = { corriendo: 'En curso', pausado: 'Pausado', finalizado: 'Finalizado' };
@@ -12,8 +11,6 @@ export default function Admin() {
   const [session, setSession] = useState(undefined);
   const [registros, setRegistros] = useState([]);
   const [choferRegistros, setChoferRegistros] = useState([]);
-  const [choferSeleccionado, setChoferSeleccionado] = useState(choferes[0]?.codigo || '');
-  const [destinosProgramar, setDestinosProgramar] = useState('');
   const [filtros, setFiltros] = useState({
     buscar: '', proceso: 'Todos', material: 'Todos', estado: 'Todos',
     operador: '', desde: '', hasta: '',
@@ -135,38 +132,18 @@ export default function Admin() {
     if (idx <= 0) return 0;
     const anterior = delMismoChofer[idx - 1];
     if (!anterior.finalizado_en) return 0;
-    const hueco = (new Date(actual.creado_en) - new Date(anterior.finalizado_en)) / 1000;
-    return Math.max(0, Math.floor(hueco));
-  }
-
-  async function programarRuta(e) {
-    e.preventDefault();
-    const destinos = destinosProgramar.split('\n').map((d) => d.trim()).filter(Boolean);
-    if (destinos.length === 0 || !choferSeleccionado) return;
-    const chof = choferes.find((c) => c.codigo === choferSeleccionado);
-    const filas = destinos.map((destino, i) => ({
-      chofer_codigo: chof.codigo,
-      chofer_nombre: chof.nombre,
-      destino,
-      estado: 'pendiente',
-      segmentos: [],
-      orden: i,
-    }));
-    const { error } = await supabase.from('chofer_registros').insert(filas);
-    if (error) { alert('No se pudo programar la ruta: ' + error.message); return; }
-    setDestinosProgramar('');
-    cargar();
+    return segundosHabilesEntre(new Date(anterior.finalizado_en), new Date(actual.creado_en));
   }
 
   function exportChoferCSV() {
-    const headers = ['Chofer', 'Codigo', 'Destino', 'Inicio', 'Fin', 'Estado', 'Tiempo_En_Ruta', 'Tiempo_Detenido', 'Tiempo_Muerto_Entre_Rutas'];
+    const headers = ['Chofer', 'Codigo', 'Orden', 'Destino', 'Inicio', 'Fin', 'Estado', 'Tiempo_En_Ruta', 'Tiempo_Detenido', 'Tiempo_Muerto_Entre_Rutas'];
     const rows = choferRegistros.map((c) => {
       const enRuta = (c.segmentos || []).filter((s) => s.tipo === 'en_ruta')
         .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
       const detenido = (c.segmentos || []).filter((s) => s.tipo === 'detenido')
-        .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
+        .reduce((acc, s) => acc + segundosHabilesEntre(new Date(s.inicio), s.fin ? new Date(s.fin) : new Date()), 0);
       return [
-        c.chofer_nombre, c.chofer_codigo, c.destino || '', new Date(c.creado_en).toLocaleString('es-MX'),
+        c.chofer_nombre, c.chofer_codigo, (c.orden ?? 0) + 1, c.destino || '', new Date(c.creado_en).toLocaleString('es-MX'),
         c.finalizado_en ? new Date(c.finalizado_en).toLocaleString('es-MX') : '',
         c.estado, formatDuration(Math.floor(enRuta)), formatDuration(Math.floor(detenido)),
         formatDuration(tiempoMuertoEntreRutas(choferRegistros, c)),
@@ -254,29 +231,6 @@ export default function Admin() {
         <button className="btn btn-navy btn-sm" onClick={exportChoferCSV}>Exportar CSV Choferes</button>
       </div>
 
-      <form onSubmit={programarRuta} className="filters-bar" style={{ marginBottom: 12, alignItems: 'flex-start' }}>
-        <div className="ffield">
-          <label>Chofer</label>
-          <select value={choferSeleccionado} onChange={(e) => setChoferSeleccionado(e.target.value)}>
-            {choferes.map((c) => <option key={c.codigo} value={c.codigo}>{c.nombre}</option>)}
-          </select>
-        </div>
-        <div className="ffield grow">
-          <label>Destinos del día (uno por línea, en el orden en que los hará)</label>
-          <textarea
-            rows={3}
-            placeholder={'Cliente ABC, Apodaca\nCliente XYZ, García\nAlmacén central, Monterrey'}
-            value={destinosProgramar}
-            onChange={(e) => setDestinosProgramar(e.target.value)}
-            style={{ width: '100%', border: '1.5px solid var(--gray-light)', borderRadius: 8, padding: '10px 11px', fontSize: 14, fontFamily: 'inherit', color: 'var(--text)', resize: 'vertical' }}
-          />
-        </div>
-        <div className="ffield">
-          <label>&nbsp;</label>
-          <button type="submit" className="btn btn-orange btn-sm" disabled={!destinosProgramar.trim()}>+ Programar ruta(s)</button>
-        </div>
-      </form>
-
       <div className="table-wrap" style={{ marginBottom: 30 }}>
         {choferRegistros.length === 0 ? (
           <div className="table-empty">Sin registros de chofer todavía.</div>
@@ -284,7 +238,7 @@ export default function Admin() {
           <table>
             <thead>
               <tr>
-                <th>Chofer</th><th>Destino</th><th>Inicio</th><th>Estado</th><th>Tiempo en ruta</th><th>Tiempo detenido</th><th>Muerto entre rutas</th><th></th>
+                <th>Chofer</th><th>#</th><th>Destino</th><th>Inicio</th><th>Estado</th><th>Tiempo en ruta</th><th>Tiempo detenido</th><th>Muerto entre rutas</th><th></th>
               </tr>
             </thead>
             <tbody>
@@ -292,10 +246,11 @@ export default function Admin() {
                 const enRuta = (c.segmentos || []).filter((s) => s.tipo === 'en_ruta')
                   .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
                 const detenido = (c.segmentos || []).filter((s) => s.tipo === 'detenido')
-                  .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
+                  .reduce((acc, s) => acc + segundosHabilesEntre(new Date(s.inicio), s.fin ? new Date(s.fin) : new Date()), 0);
                 return (
                   <tr key={c.id}>
                     <td>{c.chofer_nombre}</td>
+                    <td className="mono">{(c.orden ?? 0) + 1}</td>
                     <td>{c.destino || '—'}</td>
                     <td>{formatFecha(c.creado_en)}</td>
                     <td>
