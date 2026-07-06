@@ -8,6 +8,8 @@ const MATERIALES = ['PVC', 'PU', 'Hule', 'Neopreno', 'Poliuretano', 'Otro'];
 
 export default function NuevoProcesoModal({ onClose, onCreated }) {
     const [operador, setOperador] = useState('');
+    const [operador2, setOperador2] = useState('');
+    const [capacitacion, setCapacitacion] = useState(false);
     const [tipoProceso, setTipoProceso] = useState('');
     const [productoNombre, setProductoNombre] = useState('');
     const [anchoMm, setAnchoMm] = useState('');
@@ -53,6 +55,8 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
                     ancho_in: parseFloat(anchoMm) || 0,
                     largo_m: parseFloat(largoMm) || 0,
                     operador,
+                    operador_2: operador2 || null,
+                    capacitacion,
                     estado: 'corriendo',
                     segmentos: [],
                     subtareas,
@@ -89,6 +93,15 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
                 placeholder="Tu nombre"
                 value={operador}
                 onChange={(e) => setOperador(e.target.value)}
+              />
+                  </div>
+
+          <div className="field">
+                              <label>OPERADOR 2 (OPCIONAL)</label>
+              <input
+                placeholder="Si son dos personas en esta banda"
+                value={operador2}
+                onChange={(e) => setOperador2(e.target.value)}
               />
                   </div>
 
@@ -181,6 +194,17 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
                         value={cantidadPiezas}
                         onChange={(e) => setCantidadPiezas(e.target.value)}
                     />
+                            </div>
+
+                <div className="field field-checkbox">
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={capacitacion}
+                        onChange={(e) => setCapacitacion(e.target.checked)}
+                      />
+                      Es capacitación
+                    </label>
                             </div>
 
 {tipoProceso && (
