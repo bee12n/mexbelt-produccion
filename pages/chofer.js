@@ -54,7 +54,8 @@ export default function Chofer() {
       .select('*')
       .eq('chofer_codigo', codigo)
       .eq('estado', 'pendiente')
-      .order('creado_en', { ascending: true });
+      .order('creado_en', { ascending: true })
+      .order('orden', { ascending: true });
     setPendientes(prog || []);
   }, []);
 
@@ -202,15 +203,25 @@ export default function Chofer() {
         <>
           {pendientes.length > 0 && (
             <div className="card-proc" style={{ marginBottom: 16 }}>
-              <p className="modal-sub">Rutas programadas para ti:</p>
-              {pendientes.map((p) => (
-                <div key={p.id} className="subtask-row" style={{ marginBottom: 8 }}>
-                  <div className="subtask-row-info">
-                    <div className="subtask-row-name">{p.destino}</div>
+              <p className="modal-sub">Rutas de hoy:</p>
+              <div className="stops-list">
+                {pendientes.map((p, i) => (
+                  <div key={p.id} className={`stop-row ${i === 0 ? 'siguiente' : 'despues'}`}>
+                    <div className={`stop-marker ${i === 0 ? 'siguiente' : 'despues'}`}>{i + 1}</div>
+                    <div className="stop-body">
+                      <div className={`stop-label ${i === 0 ? '' : 'despues'}`}>
+                        {i === 0 ? 'Siguiente parada' : `Parada ${i + 1}`}
+                      </div>
+                      <div className="stop-destino">{p.destino}</div>
+                      {i === 0 && (
+                        <button className="btn btn-orange btn-sm" style={{ marginTop: 8 }} onClick={() => iniciarPendiente(p)}>
+                          ▶ Iniciar esta ruta
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <button className="btn btn-orange btn-sm" onClick={() => iniciarPendiente(p)}>▶ Iniciar</button>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           )}
 
