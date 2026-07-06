@@ -1,4 +1,4 @@
-import { procesoElapsedSeconds, formatDuration, formatMinutos } from '../lib/time';
+import { procesoElapsedSeconds, formatDuration, formatMinutos, tiempoMuertoSeconds } from '../lib/time';
 import SubtareaItem from './SubtareaItem';
 export default function ProcesoCard({ r, onIniciarSub, onPausarSub, onCompletarSub, onFinalizar }) {
     const subtareas = r.subtareas || [];
@@ -6,11 +6,15 @@ export default function ProcesoCard({ r, onIniciarSub, onPausarSub, onCompletarS
     const total = subtareas.length;
     const tiempoEstimadoTotalMin = r.tiempo_estimado_min || 0;
     const realSegundos = procesoElapsedSeconds(r);
+    const muertoSegundos = tiempoMuertoSeconds(r);
     const pctAvance = total ? Math.round((completadas / total) * 100) : 0;
   return (
         <div className={`card-proc estado-${r.estado}`}>
       {r.numero_pedido && (
         <div className="card-pedido">Pedido #{r.numero_pedido}</div>
+      )}
+      {r.capacitacion && (
+        <div className="card-pedido" style={{ background: 'var(--navy)' }}>Capacitación</div>
       )}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span className="card-status">
@@ -25,6 +29,10 @@ export default function ProcesoCard({ r, onIniciarSub, onPausarSub, onCompletarS
       <div className="meta-soft">{r.ancho_in} x {r.largo_m} mm · {r.material}</div>
       <div className="meta-soft">
           Operador: <span style={{ color: 'red', fontWeight: 'bold' }}>{r.operador}</span>
+          {r.operador_2 && <> · <span style={{ color: 'red', fontWeight: 'bold' }}>{r.operador_2}</span></>}
+  </div>
+      <div className="meta-soft">
+          Tiempo muerto: <span className="mono">{formatDuration(muertoSegundos)}</span>
   </div>
       <div className="progress-bar"><div className="progress-bar-fill" style={{ width: `${pctAvance}%` }} /></div>
         <div className="progress-label">{completadas}/{total} subtareas completadas</div>
