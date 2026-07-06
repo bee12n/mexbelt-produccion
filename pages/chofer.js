@@ -31,7 +31,8 @@ export default function Chofer() {
   const [codigoInput, setCodigoInput] = useState('');
   const [errorLogin, setErrorLogin] = useState('');
   const [chofer, setChofer] = useState(null); // { codigo, nombre }
-  const [registro, setRegistro] = useState(null);
+  const [registro, setRegistro] = useState(null); // ruta activa (no finalizada)
+  const [destinoInput, setDestinoInput] = useState('');
   const [, forceTick] = useState(0);
 
   useEffect(() => {
@@ -82,17 +83,21 @@ export default function Chofer() {
     setRegistro(null);
   }
 
-  async function iniciarRegistro(tipoInicial) {
+  async function iniciarRuta(e) {
+    e.preventDefault();
+    if (!destinoInput.trim()) return;
     const now = new Date().toISOString();
     const { data, error } = await supabase.from('chofer_registros').insert([
       {
         chofer_codigo: chofer.codigo,
         chofer_nombre: chofer.nombre,
-        estado: tipoInicial === 'en_ruta' ? 'en_ruta' : 'detenido',
-        segmentos: [{ tipo: tipoInicial, inicio: now, fin: null }],
+        destino: destinoInput.trim(),
+        estado: 'en_ruta',
+        segmentos: [{ tipo: 'en_ruta', inicio: now, fin: null }],
       },
     ]).select();
-    if (error) { alert('No se pudo iniciar: ' + error.message); return; }
+    if (error) { alert('No se pudo iniciar la ruta: ' + error.message); return; }
+    setDestinoInput('');
     setRegistro(data[0]);
   }
 
@@ -106,8 +111,8 @@ export default function Chofer() {
     cargarRegistro(chofer.codigo);
   }
 
-  async function finalizarDia() {
-    if (!confirm('¿Finalizar el día? Ya no podrás reanudar este registro.')) return;
+  async function finalizarRuta() {
+    if (!confirm(`¿Finalizar la ruta a "${registro.destino}"? Después podrás capturar la siguiente ruta.`)) return;
     const now = new Date().toISOString();
     const segmentos = cerrarSegmentoAbierto(registro.segmentos, now);
     const { error } = await supabase.from('chofer_registros')
@@ -154,10 +159,21 @@ export default function Chofer() {
 
       {!registro ? (
         <div className="card-proc">
-          <p className="modal-sub">Aún no hay un registro activo hoy. Inicia tu jornada:</p>
-          <button className="btn btn-orange" style={{ width: '100%' }} onClick={() => iniciarRegistro('en_ruta')}>
-            ▶ Iniciar en ruta
-          </button>
+          <p className="modal-sub">No hay una ruta activa. Captura a dónde vas para iniciar:</p>
+          <form onSubmit={iniciarRuta}>
+            <div className="field">
+              <label>DESTINO</label>
+              <input
+                placeholder="Ej. Cliente ABC, Apodaca"
+                value={destinoInput}
+                onChange={(e) => setDestinoInput(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <button type="submit" className="btn btn-orange" style={{ width: '100%' }} disabled={!destinoInput.trim()}>
+              ▶ Iniciar ruta
+            </button>
+          </form>
         </div>
       ) : (
         <div className="card-proc">
@@ -165,6 +181,8 @@ export default function Chofer() {
             <span className={`dot ${registro.estado === 'en_ruta' ? 'corriendo' : 'pausado'}`}></span>
             {registro.estado === 'en_ruta' ? 'En ruta' : 'Detenido'}
           </div>
+
+          <div className="meta-strong" style={{ marginTop: 8 }}>Destino: {registro.destino}</div>
 
           <div className="timer mono" style={{ marginTop: 10 }}>{formatDuration(enRuta)}</div>
           <div className="timer-estimado">Tiempo en ruta</div>
@@ -178,7 +196,7 @@ export default function Chofer() {
             ) : (
               <button className="btn btn-orange" style={{ width: '100%' }} onClick={() => cambiarEstado('en_ruta')}>▶ Volver a ruta</button>
             )}
-            <button className="btn btn-outline" style={{ width: '100%' }} onClick={finalizarDia}>Finalizar día</button>
+            <button className="btn btn-outline" style={{ width: '100%' }} onClick={finalizarRuta}>Finalizar ruta</button>
           </div>
         </div>
       )}
