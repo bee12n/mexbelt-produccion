@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
-import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos, tiempoMuertoSeconds, tiempoPorOperador, segundosHabilesEntre } from '../lib/time';
+import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos, tiempoMuertoSeconds, tiempoPorOperadorYSubtarea, segundosHabilesEntre } from '../lib/time';
 
 const badgeClass = { corriendo: 'badge-corriendo', pausado: 'badge-pausado', finalizado: 'badge-finalizado' };
 const badgeText = { corriendo: 'En curso', pausado: 'Pausado', finalizado: 'Finalizado' };
@@ -107,9 +107,8 @@ export default function Admin() {
       const desglose = subtareas
         .map((s) => `${s.proc}:${s.estado} (${formatDuration(elapsedSeconds(s))})`)
         .join(' | ');
-      const porOperador = tiempoPorOperador(r);
-      const desgloseOperadores = Object.entries(porOperador)
-        .map(([nombre, segs]) => `${nombre}: ${formatDuration(Math.floor(segs))}`)
+      const desgloseOperadores = tiempoPorOperadorYSubtarea(r)
+        .map((d) => `${d.operador} (${d.subproceso}): ${formatDuration(Math.floor(d.segundos))}`)
         .join(' | ');
       return [
         new Date(r.creado_en).toLocaleString('es-MX'), r.operador, r.operador_2 || '', r.capacitacion ? 'Sí' : 'No', r.numero_pedido || '', r.proceso, r.producto_nombre,
