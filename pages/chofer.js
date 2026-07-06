@@ -1,12 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { formatDuration } from '../lib/time';
-
-// Códigos de acceso de choferes. Agrega más líneas aquí conforme haga falta:
-// 'CODIGO': 'Nombre del chofer'
-const CODIGOS_CHOFER = {
-  '5543': 'Chofer 5543',
-};
+import choferes from '../lib/choferes';
 
 function cerrarSegmentoAbierto(segmentos, now) {
   const out = [...segmentos];
@@ -31,8 +26,10 @@ export default function Chofer() {
   const [codigoInput, setCodigoInput] = useState('');
   const [errorLogin, setErrorLogin] = useState('');
   const [chofer, setChofer] = useState(null); // { codigo, nombre }
-  const [registro, setRegistro] = useState(null); // ruta activa (no finalizada)
+  const [registro, setRegistro] = useState(null); // ruta activa (en_ruta o detenido)
+  const [pendientes, setPendientes] = useState([]); // rutas precargadas por admin, aún sin iniciar
   const [destinoInput, setDestinoInput] = useState('');
+  const [mostrarManual, setMostrarManual] = useState(false);
   const [, forceTick] = useState(0);
 
   useEffect(() => {
@@ -42,38 +39,45 @@ export default function Chofer() {
     }
   }, []);
 
-  const cargarRegistro = useCallback(async (codigo) => {
-    const { data } = await supabase
+  const cargar = useCallback(async (codigo) => {
+    const { data: activos } = await supabase
       .from('chofer_registros')
       .select('*')
       .eq('chofer_codigo', codigo)
-      .neq('estado', 'finalizado')
+      .in('estado', ['en_ruta', 'detenido'])
       .order('creado_en', { ascending: false })
       .limit(1);
-    setRegistro(data && data[0] ? data[0] : null);
+    setRegistro(activos && activos[0] ? activos[0] : null);
+
+    const { data: prog } = await supabase
+      .from('chofer_registros')
+      .select('*')
+      .eq('chofer_codigo', codigo)
+      .eq('estado', 'pendiente')
+      .order('creado_en', { ascending: true });
+    setPendientes(prog || []);
   }, []);
 
   useEffect(() => {
     if (!chofer) return;
-    cargarRegistro(chofer.codigo);
+    cargar(chofer.codigo);
     const channel = supabase
       .channel('chofer-' + chofer.codigo)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'chofer_registros' }, () => cargarRegistro(chofer.codigo))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chofer_registros' }, () => cargar(chofer.codigo))
       .subscribe();
     const tick = setInterval(() => forceTick((t) => t + 1), 1000);
     return () => { supabase.removeChannel(channel); clearInterval(tick); };
-  }, [chofer, cargarRegistro]);
+  }, [chofer, cargar]);
 
   function entrar(e) {
     e.preventDefault();
-    const nombre = CODIGOS_CHOFER[codigoInput.trim()];
-    if (!nombre) {
+    const encontrado = choferes.find((c) => c.codigo === codigoInput.trim());
+    if (!encontrado) {
       setErrorLogin('Código no válido.');
       return;
     }
-    const sesion = { codigo: codigoInput.trim(), nombre };
-    sessionStorage.setItem('chofer_sesion', JSON.stringify(sesion));
-    setChofer(sesion);
+    sessionStorage.setItem('chofer_sesion', JSON.stringify(encontrado));
+    setChofer(encontrado);
     setErrorLogin('');
   }
 
@@ -81,13 +85,25 @@ export default function Chofer() {
     sessionStorage.removeItem('chofer_sesion');
     setChofer(null);
     setRegistro(null);
+    setPendientes([]);
   }
 
-  async function iniciarRuta(e) {
+  // Arranca una ruta que el admin ya había precargado (estado 'pendiente' -> 'en_ruta').
+  async function iniciarPendiente(rutaPendiente) {
+    const now = new Date().toISOString();
+    const { error } = await supabase.from('chofer_registros')
+      .update({ estado: 'en_ruta', segmentos: [{ tipo: 'en_ruta', inicio: now, fin: null }] })
+      .eq('id', rutaPendiente.id);
+    if (error) { alert('No se pudo iniciar la ruta: ' + error.message); return; }
+    cargar(chofer.codigo);
+  }
+
+  // Ruta espontánea (no precargada): el chofer captura el destino a mano.
+  async function iniciarRutaManual(e) {
     e.preventDefault();
     if (!destinoInput.trim()) return;
     const now = new Date().toISOString();
-    const { data, error } = await supabase.from('chofer_registros').insert([
+    const { error } = await supabase.from('chofer_registros').insert([
       {
         chofer_codigo: chofer.codigo,
         chofer_nombre: chofer.nombre,
@@ -95,10 +111,11 @@ export default function Chofer() {
         estado: 'en_ruta',
         segmentos: [{ tipo: 'en_ruta', inicio: now, fin: null }],
       },
-    ]).select();
+    ]);
     if (error) { alert('No se pudo iniciar la ruta: ' + error.message); return; }
     setDestinoInput('');
-    setRegistro(data[0]);
+    setMostrarManual(false);
+    cargar(chofer.codigo);
   }
 
   async function cambiarEstado(tipoNuevo) {
@@ -107,19 +124,19 @@ export default function Chofer() {
     const { error } = await supabase.from('chofer_registros')
       .update({ segmentos, estado: tipoNuevo })
       .eq('id', registro.id);
-    if (error) { alert('No se pudo actualizar: ' + error.message); return; }
-    cargarRegistro(chofer.codigo);
+    if (error) { alert('No se pudo actualizar (' + (error.code || 's/c') + '): ' + error.message); return; }
+    cargar(chofer.codigo);
   }
 
   async function finalizarRuta() {
-    if (!confirm(`¿Finalizar la ruta a "${registro.destino}"? Después podrás capturar la siguiente ruta.`)) return;
+    if (!confirm(`¿Finalizar la ruta a "${registro.destino}"?`)) return;
     const now = new Date().toISOString();
     const segmentos = cerrarSegmentoAbierto(registro.segmentos, now);
     const { error } = await supabase.from('chofer_registros')
       .update({ segmentos, estado: 'finalizado', finalizado_en: now })
       .eq('id', registro.id);
-    if (error) { alert('No se pudo finalizar: ' + error.message); return; }
-    setRegistro(null);
+    if (error) { alert('No se pudo finalizar (' + (error.code || 's/c') + '): ' + error.message); return; }
+    cargar(chofer.codigo);
   }
 
   if (!chofer) {
@@ -157,25 +174,7 @@ export default function Chofer() {
         <button className="btn btn-outline btn-sm" onClick={salir}>Salir</button>
       </div>
 
-      {!registro ? (
-        <div className="card-proc">
-          <p className="modal-sub">No hay una ruta activa. Captura a dónde vas para iniciar:</p>
-          <form onSubmit={iniciarRuta}>
-            <div className="field">
-              <label>DESTINO</label>
-              <input
-                placeholder="Ej. Cliente ABC, Apodaca"
-                value={destinoInput}
-                onChange={(e) => setDestinoInput(e.target.value)}
-                autoFocus
-              />
-            </div>
-            <button type="submit" className="btn btn-orange" style={{ width: '100%' }} disabled={!destinoInput.trim()}>
-              ▶ Iniciar ruta
-            </button>
-          </form>
-        </div>
-      ) : (
+      {registro ? (
         <div className="card-proc">
           <div className="card-status">
             <span className={`dot ${registro.estado === 'en_ruta' ? 'corriendo' : 'pausado'}`}></span>
@@ -199,6 +198,45 @@ export default function Chofer() {
             <button className="btn btn-outline" style={{ width: '100%' }} onClick={finalizarRuta}>Finalizar ruta</button>
           </div>
         </div>
+      ) : (
+        <>
+          {pendientes.length > 0 && (
+            <div className="card-proc" style={{ marginBottom: 16 }}>
+              <p className="modal-sub">Rutas programadas para ti:</p>
+              {pendientes.map((p) => (
+                <div key={p.id} className="subtask-row" style={{ marginBottom: 8 }}>
+                  <div className="subtask-row-info">
+                    <div className="subtask-row-name">{p.destino}</div>
+                  </div>
+                  <button className="btn btn-orange btn-sm" onClick={() => iniciarPendiente(p)}>▶ Iniciar</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="card-proc">
+            {!mostrarManual ? (
+              <button className="btn btn-outline" style={{ width: '100%' }} onClick={() => setMostrarManual(true)}>
+                + Capturar ruta no programada
+              </button>
+            ) : (
+              <form onSubmit={iniciarRutaManual}>
+                <div className="field">
+                  <label>DESTINO</label>
+                  <input
+                    placeholder="Ej. Cliente ABC, Apodaca"
+                    value={destinoInput}
+                    onChange={(e) => setDestinoInput(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+                <button type="submit" className="btn btn-orange" style={{ width: '100%' }} disabled={!destinoInput.trim()}>
+                  ▶ Iniciar ruta
+                </button>
+              </form>
+            )}
+          </div>
+        </>
       )}
     </div>
   );
