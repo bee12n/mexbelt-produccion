@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
-import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos } from '../lib/time';
+import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos, tiempoMuertoSeconds, tiempoPorOperador } from '../lib/time';
 
 const badgeClass = { corriendo: 'badge-corriendo', pausado: 'badge-pausado', finalizado: 'badge-finalizado' };
 const badgeText = { corriendo: 'En curso', pausado: 'Pausado', finalizado: 'Finalizado' };
@@ -10,6 +10,7 @@ export default function Admin() {
   const router = useRouter();
   const [session, setSession] = useState(undefined);
   const [registros, setRegistros] = useState([]);
+  const [choferRegistros, setChoferRegistros] = useState([]);
   const [filtros, setFiltros] = useState({
     buscar: '', proceso: 'Todos', material: 'Todos', estado: 'Todos',
     operador: '', desde: '', hasta: '',
@@ -28,6 +29,9 @@ export default function Admin() {
   const cargar = useCallback(async () => {
     const { data, error } = await supabase.from('procesos').select('*').order('creado_en', { ascending: false });
     if (!error) setRegistros(data || []);
+    const { data: choferData, error: choferError } = await supabase
+      .from('chofer_registros').select('*').order('creado_en', { ascending: false });
+    if (!choferError) setChoferRegistros(choferData || []);
   }, []);
 
   useEffect(() => {
@@ -79,10 +83,23 @@ export default function Admin() {
     ? Math.floor(finalizadosFiltro.reduce((a, r) => a + procesoElapsedSeconds(r), 0) / finalizadosFiltro.length)
     : 0;
 
+  function descargarCSV(headers, rows, nombreArchivo) {
+    const csv = [headers, ...rows].map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nombreArchivo;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
   function exportCSV() {
     const headers = [
-      'Inicio', 'Operador', 'Numero_Pedido', 'Proceso', 'Producto', 'Cantidad_Piezas', 'Ancho_mm', 'Largo_mm', 'Material', 'Estado',
-      'Tiempo_Estimado', 'Tiempo_Real', 'Subtareas_completadas', 'Subtareas_total', 'Desglose_subtareas',
+      'Inicio', 'Operador', 'Operador_2', 'Capacitacion', 'Numero_Pedido', 'Proceso', 'Producto', 'Cantidad_Piezas', 'Ancho_mm', 'Largo_mm', 'Material', 'Estado',
+      'Tiempo_Estimado', 'Tiempo_Real', 'Tiempo_Muerto', 'Subtareas_completadas', 'Subtareas_total', 'Desglose_subtareas', 'Desglose_por_operador',
     ];
     const rows = filtrados.map((r) => {
       const subtareas = r.subtareas || [];
@@ -90,23 +107,34 @@ export default function Admin() {
       const desglose = subtareas
         .map((s) => `${s.proc}:${s.estado} (${formatDuration(elapsedSeconds(s))})`)
         .join(' | ');
+      const porOperador = tiempoPorOperador(r);
+      const desgloseOperadores = Object.entries(porOperador)
+        .map(([nombre, segs]) => `${nombre}: ${formatDuration(Math.floor(segs))}`)
+        .join(' | ');
       return [
-        new Date(r.creado_en).toLocaleString('es-MX'), r.operador, r.numero_pedido || '', r.proceso, r.producto_nombre,
+        new Date(r.creado_en).toLocaleString('es-MX'), r.operador, r.operador_2 || '', r.capacitacion ? 'Sí' : 'No', r.numero_pedido || '', r.proceso, r.producto_nombre,
         r.cantidad_piezas || 0, r.ancho_in, r.largo_m, r.material, r.estado,
-        formatMinutos(r.tiempo_estimado_min || 0), formatDuration(procesoElapsedSeconds(r)),
-        completadas, subtareas.length, desglose,
+        formatMinutos(r.tiempo_estimado_min || 0), formatDuration(procesoElapsedSeconds(r)), formatDuration(tiempoMuertoSeconds(r)),
+        completadas, subtareas.length, desglose, desgloseOperadores,
       ];
     });
-    const csv = [headers, ...rows].map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `produccion_mexbelt_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    descargarCSV(headers, rows, `produccion_mexbelt_${new Date().toISOString().slice(0, 10)}.csv`);
+  }
+
+  function exportChoferCSV() {
+    const headers = ['Chofer', 'Codigo', 'Inicio', 'Fin', 'Estado', 'Tiempo_En_Ruta', 'Tiempo_Muerto'];
+    const rows = choferRegistros.map((c) => {
+      const enRuta = (c.segmentos || []).filter((s) => s.tipo === 'en_ruta')
+        .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
+      const detenido = (c.segmentos || []).filter((s) => s.tipo === 'detenido')
+        .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
+      return [
+        c.chofer_nombre, c.chofer_codigo, new Date(c.creado_en).toLocaleString('es-MX'),
+        c.finalizado_en ? new Date(c.finalizado_en).toLocaleString('es-MX') : '',
+        c.estado, formatDuration(Math.floor(enRuta)), formatDuration(Math.floor(detenido)),
+      ];
+    });
+    descargarCSV(headers, rows, `choferes_mexbelt_${new Date().toISOString().slice(0, 10)}.csv`);
   }
 
   return (
@@ -183,6 +211,48 @@ export default function Admin() {
         </div>
       </div>
 
+      <div className="section-head" style={{ marginTop: 30 }}>
+        <h2>Choferes</h2>
+        <button className="btn btn-navy btn-sm" onClick={exportChoferCSV}>Exportar CSV Choferes</button>
+      </div>
+      <div className="table-wrap" style={{ marginBottom: 30 }}>
+        {choferRegistros.length === 0 ? (
+          <div className="table-empty">Sin registros de chofer todavía.</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Chofer</th><th>Inicio</th><th>Estado</th><th>Tiempo en ruta</th><th>Tiempo muerto</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {choferRegistros.map((c) => {
+                const enRuta = (c.segmentos || []).filter((s) => s.tipo === 'en_ruta')
+                  .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
+                const detenido = (c.segmentos || []).filter((s) => s.tipo === 'detenido')
+                  .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
+                return (
+                  <tr key={c.id}>
+                    <td>{c.chofer_nombre}</td>
+                    <td>{formatFecha(c.creado_en)}</td>
+                    <td><span className={`badge ${c.estado === 'en_ruta' ? 'badge-corriendo' : c.estado === 'finalizado' ? 'badge-finalizado' : 'badge-pausado'}`}>{c.estado}</span></td>
+                    <td className="mono">{formatDuration(Math.floor(enRuta))}</td>
+                    <td className="mono">{formatDuration(Math.floor(detenido))}</td>
+                    <td>
+                      <button className="link-del" onClick={async () => {
+                        if (!confirm('¿Eliminar este registro de chofer?')) return;
+                        await supabase.from('chofer_registros').delete().eq('id', c.id);
+                        cargar();
+                      }}>Eliminar</button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
       <div className="table-wrap">
         {filtrados.length === 0 ? (
           <div className="table-empty">No hay registros con estos filtros.</div>
@@ -191,20 +261,24 @@ export default function Admin() {
             <thead>
               <tr>
                 <th>Inicio</th><th>Operador</th><th>Proceso</th><th>Producto</th>
-                <th>Material</th><th>Estado</th><th>Avance</th><th>Duración</th><th></th>
+                <th>Material</th><th>Estado</th><th>Avance</th><th>Duración</th><th>Tiempo muerto</th><th></th>
               </tr>
             </thead>
             <tbody>
               {filtrados.map((r) => (
                 <tr key={r.id}>
                   <td>{formatFecha(r.creado_en)}</td>
-                  <td>{r.operador}</td>
+                  <td>
+                    {r.operador}{r.operador_2 ? ` / ${r.operador_2}` : ''}
+                    {r.capacitacion && <span className="badge badge-pausado" style={{ marginLeft: 6 }}>Capacitación</span>}
+                  </td>
                   <td>{r.proceso}</td>
                   <td>{r.producto_nombre} <span style={{ color: 'var(--text-soft)' }}>({r.ancho_in} x {r.largo_m} mm)</span></td>
                   <td>{r.material}</td>
                   <td><span className={`badge ${badgeClass[r.estado]}`}>{badgeText[r.estado]}</span></td>
                   <td className="mono">{(r.subtareas || []).filter((s) => s.estado === 'completado').length}/{(r.subtareas || []).length}</td>
                   <td className="mono">{formatDuration(procesoElapsedSeconds(r))}</td>
+                  <td className="mono">{formatDuration(tiempoMuertoSeconds(r))}</td>
                   <td><button className="link-del" onClick={() => eliminar(r.id)}>Eliminar</button></td>
                 </tr>
               ))}
