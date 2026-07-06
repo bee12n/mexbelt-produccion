@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
 import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos, tiempoMuertoSeconds, tiempoPorOperador } from '../lib/time';
+import choferes from '../lib/choferes';
 
 const badgeClass = { corriendo: 'badge-corriendo', pausado: 'badge-pausado', finalizado: 'badge-finalizado' };
 const badgeText = { corriendo: 'En curso', pausado: 'Pausado', finalizado: 'Finalizado' };
@@ -11,6 +12,8 @@ export default function Admin() {
   const [session, setSession] = useState(undefined);
   const [registros, setRegistros] = useState([]);
   const [choferRegistros, setChoferRegistros] = useState([]);
+  const [choferSeleccionado, setChoferSeleccionado] = useState(choferes[0]?.codigo || '');
+  const [destinoProgramar, setDestinoProgramar] = useState('');
   const [filtros, setFiltros] = useState({
     buscar: '', proceso: 'Todos', material: 'Todos', estado: 'Todos',
     operador: '', desde: '', hasta: '',
@@ -136,6 +139,24 @@ export default function Admin() {
     return Math.max(0, Math.floor(hueco));
   }
 
+  async function programarRuta(e) {
+    e.preventDefault();
+    if (!destinoProgramar.trim() || !choferSeleccionado) return;
+    const chof = choferes.find((c) => c.codigo === choferSeleccionado);
+    const { error } = await supabase.from('chofer_registros').insert([
+      {
+        chofer_codigo: chof.codigo,
+        chofer_nombre: chof.nombre,
+        destino: destinoProgramar.trim(),
+        estado: 'pendiente',
+        segmentos: [],
+      },
+    ]);
+    if (error) { alert('No se pudo programar la ruta: ' + error.message); return; }
+    setDestinoProgramar('');
+    cargar();
+  }
+
   function exportChoferCSV() {
     const headers = ['Chofer', 'Codigo', 'Destino', 'Inicio', 'Fin', 'Estado', 'Tiempo_En_Ruta', 'Tiempo_Detenido', 'Tiempo_Muerto_Entre_Rutas'];
     const rows = choferRegistros.map((c) => {
@@ -231,6 +252,28 @@ export default function Admin() {
         <h2>Choferes</h2>
         <button className="btn btn-navy btn-sm" onClick={exportChoferCSV}>Exportar CSV Choferes</button>
       </div>
+
+      <form onSubmit={programarRuta} className="filters-bar" style={{ marginBottom: 12 }}>
+        <div className="ffield">
+          <label>Chofer</label>
+          <select value={choferSeleccionado} onChange={(e) => setChoferSeleccionado(e.target.value)}>
+            {choferes.map((c) => <option key={c.codigo} value={c.codigo}>{c.nombre}</option>)}
+          </select>
+        </div>
+        <div className="ffield grow">
+          <label>Destino a programar</label>
+          <input
+            placeholder="Ej. Cliente ABC, Apodaca"
+            value={destinoProgramar}
+            onChange={(e) => setDestinoProgramar(e.target.value)}
+          />
+        </div>
+        <div className="ffield">
+          <label>&nbsp;</label>
+          <button type="submit" className="btn btn-orange btn-sm" disabled={!destinoProgramar.trim()}>+ Programar ruta</button>
+        </div>
+      </form>
+
       <div className="table-wrap" style={{ marginBottom: 30 }}>
         {choferRegistros.length === 0 ? (
           <div className="table-empty">Sin registros de chofer todavía.</div>
@@ -252,7 +295,11 @@ export default function Admin() {
                     <td>{c.chofer_nombre}</td>
                     <td>{c.destino || '—'}</td>
                     <td>{formatFecha(c.creado_en)}</td>
-                    <td><span className={`badge ${c.estado === 'en_ruta' ? 'badge-corriendo' : c.estado === 'finalizado' ? 'badge-finalizado' : 'badge-pausado'}`}>{c.estado}</span></td>
+                    <td>
+                      <span className={`badge ${c.estado === 'en_ruta' ? 'badge-corriendo' : c.estado === 'finalizado' ? 'badge-finalizado' : c.estado === 'pendiente' ? 'badge-pausado' : 'badge-pausado'}`}>
+                        {c.estado === 'pendiente' ? 'Programada' : c.estado}
+                      </span>
+                    </td>
                     <td className="mono">{formatDuration(Math.floor(enRuta))}</td>
                     <td className="mono">{formatDuration(Math.floor(detenido))}</td>
                     <td className="mono">{formatDuration(tiempoMuertoEntreRutas(choferRegistros, c))}</td>
