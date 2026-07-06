@@ -31,6 +31,7 @@ export default function Header({ subtitle }) {
         </div>
         <div className="topbar-right">
           <span className="clock-chip mono">{clock}</span>
+          <Link href="/chofer" className="btn btn-outline btn-sm">Chofer</Link>
           <Link href="/admin" className="btn btn-outline btn-sm">Admin</Link>
         </div>
       </header>
