@@ -121,17 +121,33 @@ export default function Admin() {
     descargarCSV(headers, rows, `produccion_mexbelt_${new Date().toISOString().slice(0, 10)}.csv`);
   }
 
+  // Tiempo muerto entre rutas: hueco entre que una ruta se finalizó y la siguiente
+  // ruta del mismo chofer arrancó (ordenadas por fecha). La primera ruta del día no tiene hueco previo.
+  function tiempoMuertoEntreRutas(registrosChofer, actual) {
+    const delMismoChofer = registrosChofer
+      .filter((c) => c.chofer_codigo === actual.chofer_codigo)
+      .slice()
+      .sort((a, b) => new Date(a.creado_en) - new Date(b.creado_en));
+    const idx = delMismoChofer.findIndex((c) => c.id === actual.id);
+    if (idx <= 0) return 0;
+    const anterior = delMismoChofer[idx - 1];
+    if (!anterior.finalizado_en) return 0;
+    const hueco = (new Date(actual.creado_en) - new Date(anterior.finalizado_en)) / 1000;
+    return Math.max(0, Math.floor(hueco));
+  }
+
   function exportChoferCSV() {
-    const headers = ['Chofer', 'Codigo', 'Inicio', 'Fin', 'Estado', 'Tiempo_En_Ruta', 'Tiempo_Muerto'];
+    const headers = ['Chofer', 'Codigo', 'Destino', 'Inicio', 'Fin', 'Estado', 'Tiempo_En_Ruta', 'Tiempo_Detenido', 'Tiempo_Muerto_Entre_Rutas'];
     const rows = choferRegistros.map((c) => {
       const enRuta = (c.segmentos || []).filter((s) => s.tipo === 'en_ruta')
         .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
       const detenido = (c.segmentos || []).filter((s) => s.tipo === 'detenido')
         .reduce((acc, s) => acc + Math.max(0, ((s.fin ? new Date(s.fin) : new Date()) - new Date(s.inicio)) / 1000), 0);
       return [
-        c.chofer_nombre, c.chofer_codigo, new Date(c.creado_en).toLocaleString('es-MX'),
+        c.chofer_nombre, c.chofer_codigo, c.destino || '', new Date(c.creado_en).toLocaleString('es-MX'),
         c.finalizado_en ? new Date(c.finalizado_en).toLocaleString('es-MX') : '',
         c.estado, formatDuration(Math.floor(enRuta)), formatDuration(Math.floor(detenido)),
+        formatDuration(tiempoMuertoEntreRutas(choferRegistros, c)),
       ];
     });
     descargarCSV(headers, rows, `choferes_mexbelt_${new Date().toISOString().slice(0, 10)}.csv`);
@@ -222,7 +238,7 @@ export default function Admin() {
           <table>
             <thead>
               <tr>
-                <th>Chofer</th><th>Inicio</th><th>Estado</th><th>Tiempo en ruta</th><th>Tiempo muerto</th><th></th>
+                <th>Chofer</th><th>Destino</th><th>Inicio</th><th>Estado</th><th>Tiempo en ruta</th><th>Tiempo detenido</th><th>Muerto entre rutas</th><th></th>
               </tr>
             </thead>
             <tbody>
@@ -234,10 +250,12 @@ export default function Admin() {
                 return (
                   <tr key={c.id}>
                     <td>{c.chofer_nombre}</td>
+                    <td>{c.destino || '—'}</td>
                     <td>{formatFecha(c.creado_en)}</td>
                     <td><span className={`badge ${c.estado === 'en_ruta' ? 'badge-corriendo' : c.estado === 'finalizado' ? 'badge-finalizado' : 'badge-pausado'}`}>{c.estado}</span></td>
                     <td className="mono">{formatDuration(Math.floor(enRuta))}</td>
                     <td className="mono">{formatDuration(Math.floor(detenido))}</td>
+                    <td className="mono">{formatDuration(tiempoMuertoEntreRutas(choferRegistros, c))}</td>
                     <td>
                       <button className="link-del" onClick={async () => {
                         if (!confirm('¿Eliminar este registro de chofer?')) return;
