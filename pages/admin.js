@@ -13,7 +13,7 @@ export default function Admin() {
   const [registros, setRegistros] = useState([]);
   const [choferRegistros, setChoferRegistros] = useState([]);
   const [choferSeleccionado, setChoferSeleccionado] = useState(choferes[0]?.codigo || '');
-  const [destinoProgramar, setDestinoProgramar] = useState('');
+  const [destinosProgramar, setDestinosProgramar] = useState('');
   const [filtros, setFiltros] = useState({
     buscar: '', proceso: 'Todos', material: 'Todos', estado: 'Todos',
     operador: '', desde: '', hasta: '',
@@ -141,19 +141,20 @@ export default function Admin() {
 
   async function programarRuta(e) {
     e.preventDefault();
-    if (!destinoProgramar.trim() || !choferSeleccionado) return;
+    const destinos = destinosProgramar.split('\n').map((d) => d.trim()).filter(Boolean);
+    if (destinos.length === 0 || !choferSeleccionado) return;
     const chof = choferes.find((c) => c.codigo === choferSeleccionado);
-    const { error } = await supabase.from('chofer_registros').insert([
-      {
-        chofer_codigo: chof.codigo,
-        chofer_nombre: chof.nombre,
-        destino: destinoProgramar.trim(),
-        estado: 'pendiente',
-        segmentos: [],
-      },
-    ]);
+    const filas = destinos.map((destino, i) => ({
+      chofer_codigo: chof.codigo,
+      chofer_nombre: chof.nombre,
+      destino,
+      estado: 'pendiente',
+      segmentos: [],
+      orden: i,
+    }));
+    const { error } = await supabase.from('chofer_registros').insert(filas);
     if (error) { alert('No se pudo programar la ruta: ' + error.message); return; }
-    setDestinoProgramar('');
+    setDestinosProgramar('');
     cargar();
   }
 
@@ -253,7 +254,7 @@ export default function Admin() {
         <button className="btn btn-navy btn-sm" onClick={exportChoferCSV}>Exportar CSV Choferes</button>
       </div>
 
-      <form onSubmit={programarRuta} className="filters-bar" style={{ marginBottom: 12 }}>
+      <form onSubmit={programarRuta} className="filters-bar" style={{ marginBottom: 12, alignItems: 'flex-start' }}>
         <div className="ffield">
           <label>Chofer</label>
           <select value={choferSeleccionado} onChange={(e) => setChoferSeleccionado(e.target.value)}>
@@ -261,16 +262,18 @@ export default function Admin() {
           </select>
         </div>
         <div className="ffield grow">
-          <label>Destino a programar</label>
-          <input
-            placeholder="Ej. Cliente ABC, Apodaca"
-            value={destinoProgramar}
-            onChange={(e) => setDestinoProgramar(e.target.value)}
+          <label>Destinos del día (uno por línea, en el orden en que los hará)</label>
+          <textarea
+            rows={3}
+            placeholder={'Cliente ABC, Apodaca\nCliente XYZ, García\nAlmacén central, Monterrey'}
+            value={destinosProgramar}
+            onChange={(e) => setDestinosProgramar(e.target.value)}
+            style={{ width: '100%', border: '1.5px solid var(--gray-light)', borderRadius: 8, padding: '10px 11px', fontSize: 14, fontFamily: 'inherit', color: 'var(--text)', resize: 'vertical' }}
           />
         </div>
         <div className="ffield">
           <label>&nbsp;</label>
-          <button type="submit" className="btn btn-orange btn-sm" disabled={!destinoProgramar.trim()}>+ Programar ruta</button>
+          <button type="submit" className="btn btn-orange btn-sm" disabled={!destinosProgramar.trim()}>+ Programar ruta(s)</button>
         </div>
       </form>
 
