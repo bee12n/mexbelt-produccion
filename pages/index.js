@@ -3,10 +3,12 @@ import { supabase } from '../lib/supabaseClient';
 import Header from '../components/Header';
 import ProcesoCard from '../components/ProcesoCard';
 import NuevoProcesoModal from '../components/NuevoProcesoModal';
+import SeleccionOperadorModal from '../components/SeleccionOperadorModal';
 
 export default function Home() {
   const [registros, setRegistros] = useState([]);
   const [modalOpen, setModalOpen] = useState(false);
+  const [seleccionPendiente, setSeleccionPendiente] = useState(null); // { r, idx }
   const [, forceTick] = useState(0);
 
   const cargar = useCallback(async () => {
@@ -62,13 +64,21 @@ export default function Home() {
 
   // Iniciar (o reanudar) una subtarea: pausa automáticamente cualquier otra que esté corriendo,
   // porque solo una subtarea puede estar activa a la vez dentro del mismo proceso.
+  // Antes de arrancar, se pide elegir de la lista quién la va a trabajar (para
+  // capturar rotación de personal entre bandas).
   function iniciarSubtarea(r, idx) {
+    setSeleccionPendiente({ r, idx });
+  }
+
+  function confirmarInicioSubtarea(nombreOperador) {
+    const { r, idx } = seleccionPendiente;
     const now = new Date().toISOString();
     const subtareas = r.subtareas.map((s, i) => {
-      if (i === idx) return { ...s, estado: 'corriendo', segmentos: [...s.segmentos, { inicio: now, fin: null }] };
+      if (i === idx) return { ...s, estado: 'corriendo', segmentos: [...s.segmentos, { inicio: now, fin: null, operador: nombreOperador }] };
       if (s.estado === 'corriendo') return { ...s, estado: 'pausado', segmentos: cerrarSegmentoAbierto(s.segmentos, now) };
       return s;
     });
+    setSeleccionPendiente(null);
     guardarSubtareas(r, subtareas);
   }
 
@@ -118,6 +128,14 @@ export default function Home() {
         ))}
       </div>
       {modalOpen && <NuevoProcesoModal onClose={() => setModalOpen(false)} onCreated={cargar} />}
+      {seleccionPendiente && (
+        <SeleccionOperadorModal
+          subtareaNombre={seleccionPendiente.r.subtareas[seleccionPendiente.idx].proc}
+          operadorDefault={seleccionPendiente.r.operador}
+          onConfirm={confirmarInicioSubtarea}
+          onCancel={() => setSeleccionPendiente(null)}
+        />
+      )}
     </div>
   );
 }
