@@ -4,6 +4,9 @@ const ETIQUETAS = { pendiente: 'Pendiente', corriendo: 'En curso', pausado: 'Pau
 
 export default function SubtareaItem({ sub, onIniciar, onPausar, onCompletar }) {
   const real = formatDuration(elapsedSeconds(sub));
+  const segmentos = sub.segmentos || [];
+  const ultimoSegmento = segmentos[segmentos.length - 1];
+  const quienTrabaja = sub.estado === 'corriendo' && ultimoSegmento ? ultimoSegmento.operador : null;
 
   return (
     <div className={`subtask-row estado-${sub.estado}`}>
@@ -11,7 +14,10 @@ export default function SubtareaItem({ sub, onIniciar, onPausar, onCompletar }) 
         <span className={`dot ${sub.estado === 'corriendo' ? 'corriendo' : sub.estado === 'completado' ? 'completado' : 'pausado'}`}></span>
         <div>
           <div className="subtask-row-name">{sub.proc}</div>
-          <div className="subtask-row-sub">{ETIQUETAS[sub.estado]}</div>
+          <div className="subtask-row-sub">
+            {ETIQUETAS[sub.estado]}
+            {quienTrabaja && <> · <b>{quienTrabaja}</b></>}
+          </div>
         </div>
       </div>
       <div className="subtask-row-right">
