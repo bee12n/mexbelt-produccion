@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
-import { formatDuration } from '../lib/time';
+import { formatDuration, segundosHabilesEntre } from '../lib/time';
 import choferes from '../lib/choferes';
 
 function cerrarSegmentoAbierto(segmentos, now) {
@@ -10,14 +10,16 @@ function cerrarSegmentoAbierto(segmentos, now) {
   return out;
 }
 
-function segundosPorTipo(segmentos, tipo) {
+function segundosPorTipo(segmentos, tipo, limitarHorario = false) {
   const now = Date.now();
   return Math.floor(
     (segmentos || [])
       .filter((s) => s.tipo === tipo)
       .reduce((acc, s) => {
-        const fin = s.fin ? new Date(s.fin).getTime() : now;
-        return acc + Math.max(0, (fin - new Date(s.inicio).getTime()) / 1000);
+        const inicio = new Date(s.inicio);
+        const fin = s.fin ? new Date(s.fin) : new Date(now);
+        if (limitarHorario) return acc + segundosHabilesEntre(inicio, fin);
+        return acc + Math.max(0, (fin.getTime() - inicio.getTime()) / 1000);
       }, 0)
   );
 }
@@ -27,9 +29,8 @@ export default function Chofer() {
   const [errorLogin, setErrorLogin] = useState('');
   const [chofer, setChofer] = useState(null); // { codigo, nombre }
   const [registro, setRegistro] = useState(null); // ruta activa (en_ruta o detenido)
-  const [pendientes, setPendientes] = useState([]); // rutas precargadas por admin, aún sin iniciar
-  const [destinoInput, setDestinoInput] = useState('');
-  const [mostrarManual, setMostrarManual] = useState(false);
+  const [pendientes, setPendientes] = useState([]); // paradas del día que el chofer ya capturó, aún sin iniciar
+  const [destinosInput, setDestinosInput] = useState('');
   const [, forceTick] = useState(0);
 
   useEffect(() => {
@@ -89,33 +90,34 @@ export default function Chofer() {
     setPendientes([]);
   }
 
-  // Arranca una ruta que el admin ya había precargado (estado 'pendiente' -> 'en_ruta').
+  // El chofer captura todas las paradas del día de un jalón (una por línea).
+  // Esto solo GUARDA las paradas (estado 'pendiente'); no arranca ningún timer todavía.
+  async function guardarRutasDelDia(e) {
+    e.preventDefault();
+    const destinos = destinosInput.split('\n').map((d) => d.trim()).filter(Boolean);
+    if (destinos.length === 0) return;
+    const baseOrden = pendientes.length; // para no chocar si ya había paradas sin usar
+    const filas = destinos.map((destino, i) => ({
+      chofer_codigo: chofer.codigo,
+      chofer_nombre: chofer.nombre,
+      destino,
+      estado: 'pendiente',
+      segmentos: [],
+      orden: baseOrden + i,
+    }));
+    const { error } = await supabase.from('chofer_registros').insert(filas);
+    if (error) { alert('No se pudieron guardar las rutas: ' + error.message); return; }
+    setDestinosInput('');
+    cargar(chofer.codigo);
+  }
+
+  // Arranca una parada ya guardada (estado 'pendiente' -> 'en_ruta').
   async function iniciarPendiente(rutaPendiente) {
     const now = new Date().toISOString();
     const { error } = await supabase.from('chofer_registros')
       .update({ estado: 'en_ruta', segmentos: [{ tipo: 'en_ruta', inicio: now, fin: null }] })
       .eq('id', rutaPendiente.id);
     if (error) { alert('No se pudo iniciar la ruta: ' + error.message); return; }
-    cargar(chofer.codigo);
-  }
-
-  // Ruta espontánea (no precargada): el chofer captura el destino a mano.
-  async function iniciarRutaManual(e) {
-    e.preventDefault();
-    if (!destinoInput.trim()) return;
-    const now = new Date().toISOString();
-    const { error } = await supabase.from('chofer_registros').insert([
-      {
-        chofer_codigo: chofer.codigo,
-        chofer_nombre: chofer.nombre,
-        destino: destinoInput.trim(),
-        estado: 'en_ruta',
-        segmentos: [{ tipo: 'en_ruta', inicio: now, fin: null }],
-      },
-    ]);
-    if (error) { alert('No se pudo iniciar la ruta: ' + error.message); return; }
-    setDestinoInput('');
-    setMostrarManual(false);
     cargar(chofer.codigo);
   }
 
@@ -165,7 +167,7 @@ export default function Chofer() {
   }
 
   const enRuta = registro ? segundosPorTipo(registro.segmentos, 'en_ruta') : 0;
-  const detenido = registro ? segundosPorTipo(registro.segmentos, 'detenido') : 0;
+  const detenido = registro ? segundosPorTipo(registro.segmentos, 'detenido', true) : 0;
 
   return (
     <div className="app" style={{ maxWidth: 420, margin: '40px auto' }}>
@@ -203,7 +205,7 @@ export default function Chofer() {
         <>
           {pendientes.length > 0 && (
             <div className="card-proc" style={{ marginBottom: 16 }}>
-              <p className="modal-sub">Rutas de hoy:</p>
+              <p className="modal-sub">Tus rutas de hoy:</p>
               <div className="stops-list">
                 {pendientes.map((p, i) => (
                   <div key={p.id} className={`stop-row ${i === 0 ? 'siguiente' : 'despues'}`}>
@@ -226,26 +228,25 @@ export default function Chofer() {
           )}
 
           <div className="card-proc">
-            {!mostrarManual ? (
-              <button className="btn btn-outline" style={{ width: '100%' }} onClick={() => setMostrarManual(true)}>
-                + Capturar ruta no programada
+            <p className="modal-sub">
+              {pendientes.length > 0 ? 'Agrega más paradas al día:' : 'Captura las rutas que harás hoy (una por línea, en el orden en que las harás). Solo se guardan — tú decides cuándo iniciar cada una.'}
+            </p>
+            <form onSubmit={guardarRutasDelDia}>
+              <div className="field">
+                <label>DESTINOS DE HOY</label>
+                <textarea
+                  rows={4}
+                  placeholder={'Cliente ABC, Apodaca\nCliente XYZ, García\nAlmacén central, Monterrey'}
+                  value={destinosInput}
+                  onChange={(e) => setDestinosInput(e.target.value)}
+                  style={{ width: '100%', border: '1.5px solid var(--gray-light)', borderRadius: 8, padding: '10px 11px', fontSize: 14, fontFamily: 'inherit', color: 'var(--text)', resize: 'vertical' }}
+                  autoFocus
+                />
+              </div>
+              <button type="submit" className="btn btn-orange" style={{ width: '100%' }} disabled={!destinosInput.trim()}>
+                Guardar ruta(s)
               </button>
-            ) : (
-              <form onSubmit={iniciarRutaManual}>
-                <div className="field">
-                  <label>DESTINO</label>
-                  <input
-                    placeholder="Ej. Cliente ABC, Apodaca"
-                    value={destinoInput}
-                    onChange={(e) => setDestinoInput(e.target.value)}
-                    autoFocus
-                  />
-                </div>
-                <button type="submit" className="btn btn-orange" style={{ width: '100%' }} disabled={!destinoInput.trim()}>
-                  ▶ Iniciar ruta
-                </button>
-              </form>
-            )}
+            </form>
           </div>
         </>
       )}
