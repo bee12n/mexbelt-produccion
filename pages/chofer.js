@@ -28,8 +28,7 @@ export default function Chofer() {
   const [codigoInput, setCodigoInput] = useState('');
   const [errorLogin, setErrorLogin] = useState('');
   const [chofer, setChofer] = useState(null); // { codigo, nombre }
-  const [registro, setRegistro] = useState(null); // ruta activa (en_ruta o detenido)
-  const [pendientes, setPendientes] = useState([]); // paradas del día que el chofer ya capturó, aún sin iniciar
+  const [rutaHoy, setRutaHoy] = useState([]); // TODAS las paradas de hoy (finalizadas + activa + pendientes), en orden
   const [destinosInput, setDestinosInput] = useState('');
   const [, forceTick] = useState(0);
 
@@ -40,24 +39,23 @@ export default function Chofer() {
     }
   }, []);
 
+  // Trae TODAS las paradas de hoy del chofer en una sola consulta, ordenadas
+  // por 'orden' (el orden en que las capturó). Cada fila conserva su propio
+  // estado y sus propios segmentos, así que el tiempo de cada parada sigue
+  // siendo individual aunque ahora se muestren juntas.
   const cargar = useCallback(async (codigo) => {
-    const { data: activos } = await supabase
-      .from('chofer_registros')
-      .select('*')
-      .eq('chofer_codigo', codigo)
-      .in('estado', ['en_ruta', 'detenido'])
-      .order('creado_en', { ascending: false })
-      .limit(1);
-    setRegistro(activos && activos[0] ? activos[0] : null);
+    const inicioDia = new Date();
+    inicioDia.setHours(0, 0, 0, 0);
 
-    const { data: prog } = await supabase
+    const { data, error } = await supabase
       .from('chofer_registros')
       .select('*')
       .eq('chofer_codigo', codigo)
-      .eq('estado', 'pendiente')
-      .order('creado_en', { ascending: true })
-      .order('orden', { ascending: true });
-    setPendientes(prog || []);
+      .gte('creado_en', inicioDia.toISOString())
+      .order('orden', { ascending: true })
+      .order('creado_en', { ascending: true });
+
+    if (!error) setRutaHoy(data || []);
   }, []);
 
   useEffect(() => {
@@ -86,8 +84,7 @@ export default function Chofer() {
   function salir() {
     sessionStorage.removeItem('chofer_sesion');
     setChofer(null);
-    setRegistro(null);
-    setPendientes([]);
+    setRutaHoy([]);
   }
 
   // El chofer captura todas las paradas del día de un jalón (una por línea).
@@ -96,7 +93,7 @@ export default function Chofer() {
     e.preventDefault();
     const destinos = destinosInput.split('\n').map((d) => d.trim()).filter(Boolean);
     if (destinos.length === 0) return;
-    const baseOrden = pendientes.length; // para no chocar si ya había paradas sin usar
+    const baseOrden = rutaHoy.length; // para no chocar con las que ya había hoy
     const filas = destinos.map((destino, i) => ({
       chofer_codigo: chofer.codigo,
       chofer_nombre: chofer.nombre,
@@ -121,23 +118,23 @@ export default function Chofer() {
     cargar(chofer.codigo);
   }
 
-  async function cambiarEstado(tipoNuevo) {
+  async function cambiarEstado(registroActivo, tipoNuevo) {
     const now = new Date().toISOString();
-    const segmentos = [...cerrarSegmentoAbierto(registro.segmentos, now), { tipo: tipoNuevo, inicio: now, fin: null }];
+    const segmentos = [...cerrarSegmentoAbierto(registroActivo.segmentos, now), { tipo: tipoNuevo, inicio: now, fin: null }];
     const { error } = await supabase.from('chofer_registros')
       .update({ segmentos, estado: tipoNuevo })
-      .eq('id', registro.id);
+      .eq('id', registroActivo.id);
     if (error) { alert('No se pudo actualizar (' + (error.code || 's/c') + '): ' + error.message); return; }
     cargar(chofer.codigo);
   }
 
-  async function finalizarRuta() {
-    if (!confirm(`¿Finalizar la ruta a "${registro.destino}"?`)) return;
+  async function finalizarRuta(registroActivo) {
+    if (!confirm(`¿Finalizar la ruta a "${registroActivo.destino}"?`)) return;
     const now = new Date().toISOString();
-    const segmentos = cerrarSegmentoAbierto(registro.segmentos, now);
+    const segmentos = cerrarSegmentoAbierto(registroActivo.segmentos, now);
     const { error } = await supabase.from('chofer_registros')
       .update({ segmentos, estado: 'finalizado', finalizado_en: now })
-      .eq('id', registro.id);
+      .eq('id', registroActivo.id);
     if (error) { alert('No se pudo finalizar (' + (error.code || 's/c') + '): ' + error.message); return; }
     cargar(chofer.codigo);
   }
@@ -166,8 +163,9 @@ export default function Chofer() {
     );
   }
 
-  const enRuta = registro ? segundosPorTipo(registro.segmentos, 'en_ruta') : 0;
-  const detenido = registro ? segundosPorTipo(registro.segmentos, 'detenido', true) : 0;
+  const registroActivo = rutaHoy.find((r) => r.estado === 'en_ruta' || r.estado === 'detenido') || null;
+  const primerPendiente = !registroActivo ? rutaHoy.find((r) => r.estado === 'pendiente') : null;
+  const hayParadasHoy = rutaHoy.length > 0;
 
   return (
     <div className="app" style={{ maxWidth: 420, margin: '40px auto' }}>
@@ -177,79 +175,108 @@ export default function Chofer() {
         <button className="btn btn-outline btn-sm" onClick={salir}>Salir</button>
       </div>
 
-      {registro ? (
-        <div className="card-proc">
-          <div className="card-status">
-            <span className={`dot ${registro.estado === 'en_ruta' ? 'corriendo' : 'pausado'}`}></span>
-            {registro.estado === 'en_ruta' ? 'En ruta' : 'Detenido'}
-          </div>
-
-          <div className="meta-strong" style={{ marginTop: 8 }}>Destino: {registro.destino}</div>
-
-          <div className="timer mono" style={{ marginTop: 10 }}>{formatDuration(enRuta)}</div>
-          <div className="timer-estimado">Tiempo en ruta</div>
-
-          <div className="timer mono" style={{ marginTop: 10, color: 'var(--text-soft)' }}>{formatDuration(detenido)}</div>
-          <div className="timer-estimado">Tiempo muerto (detenido)</div>
-
-          <div className="card-actions" style={{ flexDirection: 'column', gap: 8, marginTop: 20 }}>
-            {registro.estado === 'en_ruta' ? (
-              <button className="btn btn-gray" style={{ width: '100%' }} onClick={() => cambiarEstado('detenido')}>⏸ Marcar detenido</button>
-            ) : (
-              <button className="btn btn-orange" style={{ width: '100%' }} onClick={() => cambiarEstado('en_ruta')}>▶ Volver a ruta</button>
-            )}
-            <button className="btn btn-outline" style={{ width: '100%' }} onClick={finalizarRuta}>Finalizar ruta</button>
-          </div>
-        </div>
-      ) : (
-        <>
-          {pendientes.length > 0 && (
-            <div className="card-proc" style={{ marginBottom: 16 }}>
-              <p className="modal-sub">Tus rutas de hoy:</p>
-              <div className="stops-list">
-                {pendientes.map((p, i) => (
-                  <div key={p.id} className={`stop-row ${i === 0 ? 'siguiente' : 'despues'}`}>
-                    <div className={`stop-marker ${i === 0 ? 'siguiente' : 'despues'}`}>{i + 1}</div>
+      {hayParadasHoy && (
+        <div className="card-proc" style={{ marginBottom: 16 }}>
+          <p className="modal-sub">Tu ruta de hoy:</p>
+          <div className="stops-list">
+            {rutaHoy.map((r) => {
+              // --- parada finalizada ---
+              if (r.estado === 'finalizado') {
+                const enRutaR = segundosPorTipo(r.segmentos, 'en_ruta');
+                const detenidoR = segundosPorTipo(r.segmentos, 'detenido', true);
+                return (
+                  <div key={r.id} className="stop-row despues">
+                    <div className="stop-marker hecha">✓</div>
                     <div className="stop-body">
-                      <div className={`stop-label ${i === 0 ? '' : 'despues'}`}>
-                        {i === 0 ? 'Siguiente parada' : `Parada ${i + 1}`}
+                      <div className="stop-label despues">Finalizada</div>
+                      <div className="stop-destino tachado">{r.destino}</div>
+                      <div className="stop-tiempos-mini">
+                        {formatDuration(enRutaR)} en ruta · {formatDuration(detenidoR)} detenido
                       </div>
-                      <div className="stop-destino">{p.destino}</div>
-                      {i === 0 && (
-                        <button className="btn btn-orange btn-sm" style={{ marginTop: 8 }} onClick={() => iniciarPendiente(p)}>
-                          ▶ Iniciar esta ruta
-                        </button>
-                      )}
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
+                );
+              }
 
-          <div className="card-proc">
-            <p className="modal-sub">
-              {pendientes.length > 0 ? 'Agrega más paradas al día:' : 'Captura las rutas que harás hoy (una por línea, en el orden en que las harás). Solo se guardan — tú decides cuándo iniciar cada una.'}
-            </p>
-            <form onSubmit={guardarRutasDelDia}>
-              <div className="field">
-                <label>DESTINOS DE HOY</label>
-                <textarea
-                  rows={4}
-                  placeholder={'Cliente ABC, Apodaca\nCliente XYZ, García\nAlmacén central, Monterrey'}
-                  value={destinosInput}
-                  onChange={(e) => setDestinosInput(e.target.value)}
-                  style={{ width: '100%', border: '1.5px solid var(--gray-light)', borderRadius: 8, padding: '10px 11px', fontSize: 14, fontFamily: 'inherit', color: 'var(--text)', resize: 'vertical' }}
-                  autoFocus
-                />
-              </div>
-              <button type="submit" className="btn btn-orange" style={{ width: '100%' }} disabled={!destinosInput.trim()}>
-                Guardar ruta(s)
-              </button>
-            </form>
+              // --- parada activa (en_ruta o detenido): su propio timer y sus propios botones ---
+              if (r.estado === 'en_ruta' || r.estado === 'detenido') {
+                const enRutaR = segundosPorTipo(r.segmentos, 'en_ruta');
+                const detenidoR = segundosPorTipo(r.segmentos, 'detenido', true);
+                return (
+                  <div key={r.id} className="stop-row">
+                    <div className="stop-marker activa">•</div>
+                    <div className="stop-body">
+                      <div className="stop-body-activa">
+                        <div className="card-status">
+                          <span className={`dot ${r.estado === 'en_ruta' ? 'corriendo' : 'pausado'}`}></span>
+                          {r.estado === 'en_ruta' ? 'En ruta' : 'Detenido'}
+                        </div>
+                        <div className="meta-strong" style={{ marginTop: 6 }}>{r.destino}</div>
+
+                        <div className="timer mono" style={{ marginTop: 8 }}>{formatDuration(enRutaR)}</div>
+                        <div className="timer-estimado">Tiempo en ruta</div>
+
+                        <div className="timer mono" style={{ marginTop: 8, color: 'var(--text-soft)' }}>{formatDuration(detenidoR)}</div>
+                        <div className="timer-estimado">Tiempo muerto (detenido)</div>
+
+                        <div className="card-actions" style={{ flexDirection: 'column', gap: 8, marginTop: 12 }}>
+                          {r.estado === 'en_ruta' ? (
+                            <button className="btn btn-gray" style={{ width: '100%' }} onClick={() => cambiarEstado(r, 'detenido')}>⏸ Marcar detenido</button>
+                          ) : (
+                            <button className="btn btn-orange" style={{ width: '100%' }} onClick={() => cambiarEstado(r, 'en_ruta')}>▶ Volver a ruta</button>
+                          )}
+                          <button className="btn btn-outline" style={{ width: '100%' }} onClick={() => finalizarRuta(r)}>Finalizar ruta</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              // --- parada pendiente ---
+              const esSiguiente = primerPendiente && r.id === primerPendiente.id;
+              return (
+                <div key={r.id} className={`stop-row ${esSiguiente ? 'siguiente' : 'despues'}`}>
+                  <div className={`stop-marker ${esSiguiente ? 'siguiente' : 'despues'}`}>{esSiguiente ? '▶' : '•'}</div>
+                  <div className="stop-body">
+                    <div className={`stop-label ${esSiguiente ? '' : 'despues'}`}>
+                      {esSiguiente ? 'Siguiente parada' : 'En espera'}
+                    </div>
+                    <div className="stop-destino">{r.destino}</div>
+                    {esSiguiente && (
+                      <button className="btn btn-orange btn-sm" style={{ marginTop: 8 }} onClick={() => iniciarPendiente(r)}>
+                        ▶ Iniciar esta ruta
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
-        </>
+        </div>
       )}
+
+      <div className="card-proc">
+        <p className="modal-sub">
+          {hayParadasHoy ? 'Agrega más paradas al día:' : 'Captura las rutas que harás hoy (una por línea, en el orden en que las harás). Solo se guardan — tú decides cuándo iniciar cada una.'}
+        </p>
+        <form onSubmit={guardarRutasDelDia}>
+          <div className="field">
+            <label>DESTINOS DE HOY</label>
+            <textarea
+              rows={4}
+              placeholder={'Cliente ABC, Apodaca\nCliente XYZ, García\nAlmacén central, Monterrey'}
+              value={destinosInput}
+              onChange={(e) => setDestinosInput(e.target.value)}
+              style={{ width: '100%', border: '1.5px solid var(--gray-light)', borderRadius: 8, padding: '10px 11px', fontSize: 14, fontFamily: 'inherit', color: 'var(--text)', resize: 'vertical' }}
+              autoFocus={!hayParadasHoy}
+            />
+          </div>
+          <button type="submit" className="btn btn-orange" style={{ width: '100%' }} disabled={!destinosInput.trim()}>
+            Guardar ruta(s)
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
