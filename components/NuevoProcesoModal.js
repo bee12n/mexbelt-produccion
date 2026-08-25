@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import procesosPlanta, { tiempoEstimadoTotalMin } from '../lib/procesosPlanta';
+import { insertarProcesoConMedidas } from '../lib/medidas';
 
 const TIPOS_PROCESO = Object.keys(procesosPlanta);
 
@@ -47,13 +48,12 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
         }));
 
       setGuardando(true);
-        const { error: dbError } = await supabase.from('procesos').insert([
+        const { error: dbError } = await insertarProcesoConMedidas(
+                supabase,
           {
                     proceso: tipoProceso,
                     material,
                     producto_nombre: productoNombre,
-                    ancho_in: parseFloat(anchoMm) || 0,
-                    largo_m: parseFloat(largoMm) || 0,
                     operador,
                     operador_2: operador2 || null,
                     capacitacion,
@@ -64,7 +64,11 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
                               cantidad_piezas: parseInt(cantidadPiezas) || 0,
                     numero_pedido: numeroPedido,
           },
-              ]);
+                {
+                    anchoMm: parseFloat(anchoMm) || 0,
+                    largoMm: parseFloat(largoMm) || 0,
+                },
+              );
 
       setGuardando(false);
 

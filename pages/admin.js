@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import { supabase } from '../lib/supabaseClient';
 import { procesoElapsedSeconds, elapsedSeconds, formatDuration, formatFecha, formatMinutos, tiempoMuertoSeconds, tiempoPorOperadorYSubtarea, segundosHabilesEntre } from '../lib/time';
+import { descargarExcelM2 } from '../lib/excelM2';
+import { anchoMm, largoMm, medidasTexto } from '../lib/medidas';
 
 const badgeClass = { corriendo: 'badge-corriendo', pausado: 'badge-pausado', finalizado: 'badge-finalizado' };
 const badgeText = { corriendo: 'En curso', pausado: 'Pausado', finalizado: 'Finalizado' };
@@ -11,6 +13,7 @@ export default function Admin() {
   const [session, setSession] = useState(undefined);
   const [registros, setRegistros] = useState([]);
   const [choferRegistros, setChoferRegistros] = useState([]);
+  const [generandoM2, setGenerandoM2] = useState(false);
   const [filtros, setFiltros] = useState({
     buscar: '', proceso: 'Todos', material: 'Todos', estado: 'Todos',
     operador: '', desde: '', hasta: '',
@@ -112,12 +115,36 @@ export default function Admin() {
         .join(' | ');
       return [
         new Date(r.creado_en).toLocaleString('es-MX'), r.operador, r.operador_2 || '', r.capacitacion ? 'Sí' : 'No', r.numero_pedido || '', r.proceso, r.producto_nombre,
-        r.cantidad_piezas || 0, r.ancho_in, r.largo_m, r.material, r.estado,
+        r.cantidad_piezas || 0, anchoMm(r), largoMm(r), r.material, r.estado,
         formatMinutos(r.tiempo_estimado_min || 0), formatDuration(procesoElapsedSeconds(r)), formatDuration(tiempoMuertoSeconds(r)),
         completadas, subtareas.length, desglose, desgloseOperadores,
       ];
     });
     descargarCSV(headers, rows, `produccion_mexbelt_${new Date().toISOString().slice(0, 10)}.csv`);
+  }
+
+  // Reporte de minutos por metro cuadrado, por tipo de unión. A diferencia del CSV de
+  // arriba, este SIEMPRE usa el histórico completo (registros, no filtrados): la idea es
+  // sacar el ritmo real de producción con todos los datos que existen, y un filtro de
+  // pantalla dejaría fuera parte de la muestra sin avisar.
+  async function exportarExcelM2() {
+    if (generandoM2) return;
+    setGenerandoM2(true);
+    try {
+      const rep = await descargarExcelM2(registros);
+      if (!rep.resumen.length) {
+        alert(
+          'No hay procesos finalizados con ancho, largo y tiempo registrados, ' +
+          'así que no se pudo calcular el tiempo por metro cuadrado.\n\n' +
+          'Revisa la hoja "Metodología" del archivo para ver qué registros quedaron fuera y por qué.'
+        );
+      }
+    } catch (e) {
+      console.error(e);
+      alert('No se pudo generar el Excel: ' + (e?.message || e));
+    } finally {
+      setGenerandoM2(false);
+    }
   }
 
   // Tiempo muerto entre rutas: hueco entre que una ruta se finalizó y la siguiente
@@ -223,6 +250,17 @@ export default function Admin() {
           <label>&nbsp;</label>
           <button className="btn btn-navy btn-sm" onClick={exportCSV}>Exportar CSV</button>
         </div>
+        <div className="ffield">
+          <label>&nbsp;</label>
+          <button
+            className="btn btn-navy btn-sm"
+            onClick={exportarExcelM2}
+            disabled={generandoM2}
+            title="Excel con los minutos que cuesta producir un metro cuadrado en cada tipo de unión. Usa todo el histórico, sin importar los filtros de arriba."
+          >
+            {generandoM2 ? 'Generando…' : 'Exportar tiempo por m²'}
+          </button>
+        </div>
       </div>
 
       <div className="section-head" style={{ marginTop: 30 }}>
@@ -295,7 +333,7 @@ export default function Admin() {
                     {r.capacitacion && <span className="badge badge-pausado" style={{ marginLeft: 6 }}>Capacitación</span>}
                   </td>
                   <td>{r.proceso}</td>
-                  <td>{r.producto_nombre} <span style={{ color: 'var(--text-soft)' }}>({r.ancho_in} x {r.largo_m} mm)</span></td>
+                  <td>{r.producto_nombre} <span style={{ color: 'var(--text-soft)' }}>({medidasTexto(r)})</span></td>
                   <td>{r.material}</td>
                   <td><span className={`badge ${badgeClass[r.estado]}`}>{badgeText[r.estado]}</span></td>
                   <td className="mono">{(r.subtareas || []).filter((s) => s.estado === 'completado').length}/{(r.subtareas || []).length}</td>

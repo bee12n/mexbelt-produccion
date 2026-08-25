@@ -1,5 +1,6 @@
 import { procesoElapsedSeconds, formatDuration, formatMinutos, tiempoMuertoSeconds } from '../lib/time';
 import SubtareaItem from './SubtareaItem';
+import { medidasTexto } from '../lib/medidas';
 export default function ProcesoCard({ r, onIniciarSub, onPausarSub, onCompletarSub, onFinalizar }) {
     const subtareas = r.subtareas || [];
     const completadas = subtareas.filter((s) => s.estado === 'completado').length;
@@ -26,7 +27,7 @@ export default function ProcesoCard({ r, onIniciarSub, onPausarSub, onCompletarS
       <div className="timer mono">{formatDuration(realSegundos)}</div>
       <div className="timer-estimado">vs. estimado {formatMinutos(tiempoEstimadoTotalMin)}</div>
       <div className="meta-strong">{r.producto_nombre}</div>
-      <div className="meta-soft">{r.ancho_in} x {r.largo_m} mm · {r.material}</div>
+      <div className="meta-soft">{medidasTexto(r)} · {r.material}</div>
       <div className="meta-soft">
           Operador: <span style={{ color: 'red', fontWeight: 'bold' }}>{r.operador}</span>
           {r.operador_2 && <> · <span style={{ color: 'red', fontWeight: 'bold' }}>{r.operador_2}</span></>}

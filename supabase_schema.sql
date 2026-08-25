@@ -73,3 +73,36 @@ alter table procesos add column if not exists subtareas jsonb not null default '
 alter table procesos add column if not exists tiempo_estimado_min numeric not null default 0;
 alter table procesos add column if not exists cantidad_piezas integer not null default 0;
 alter table procesos add column if not exists numero_pedido text;
+
+-- ============================================================
+-- Migración: ancho_in / largo_m  ->  ancho_mm / largo_mm
+-- ------------------------------------------------------------
+-- Estas dos columnas SIEMPRE guardaron milímetros; los nombres venían de una
+-- versión anterior y engañaban a quien leyera la tabla (parecían pulgadas y
+-- metros). Este bloque las renombra. Es idempotente: se puede correr varias
+-- veces sin error, y no toca los datos, solo el nombre.
+--
+-- No hace falta coordinarlo con el deploy: la app lee los dos nombres y escribe
+-- con el que exista (ver lib/medidas.js), así que puede correrse antes o después
+-- de publicar el código.
+-- ============================================================
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_name = 'procesos' and column_name = 'ancho_in'
+  ) then
+    alter table procesos rename column ancho_in to ancho_mm;
+  end if;
+
+  if exists (
+    select 1 from information_schema.columns
+    where table_name = 'procesos' and column_name = 'largo_m'
+  ) then
+    alter table procesos rename column largo_m to largo_mm;
+  end if;
+end $$;
+
+comment on column procesos.ancho_mm is 'Ancho de la banda en MILÍMETROS.';
+comment on column procesos.largo_mm is 'Largo de la banda en MILÍMETROS.';
