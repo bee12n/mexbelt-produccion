@@ -1,9 +1,18 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import procesosPlanta, { tiempoEstimadoTotalMin } from '../lib/procesosPlanta';
 import { insertarProcesoConMedidas } from '../lib/medidas';
+import operadores from '../lib/operadores';
 
 const TIPOS_PROCESO = Object.keys(procesosPlanta);
+
+// "Unión con guía" (Odoo) -> "Union con guia" (app)
+function sinAcentos(t) {
+  return (t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+}
+function tipoApp(tipoOdoo) {
+  return TIPOS_PROCESO.find((t) => sinAcentos(t) === sinAcentos(tipoOdoo)) || '';
+}
 
 const MATERIALES = ['PVC', 'PU', 'Hule', 'Neopreno', 'Poliuretano', 'Otro'];
 
@@ -22,6 +31,38 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
         const [cantidadPiezas, setCantidadPiezas] = useState('');
     const [guardando, setGuardando] = useState(false);
     const [error, setError] = useState('');
+    // OT de Odoo
+    const [ots, setOts] = useState([]);
+    const [otsEstado, setOtsEstado] = useState('cargando'); // cargando | ok | error
+    const [otSel, setOtSel] = useState(null);
+
+  useEffect(() => {
+    fetch('/api/odoo/ots')
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.error) throw new Error(j.error);
+        setOts(j.ots || []);
+        setOtsEstado('ok');
+      })
+      .catch(() => setOtsEstado('error'));
+  }, []);
+
+  function elegirOt(id) {
+    const ot = ots.find((o) => String(o.id) === String(id)) || null;
+    setOtSel(ot);
+    if (!ot) return;
+    setNumeroPedido(ot.pedido ? `${ot.pedido} · ${ot.ot}` : ot.ot);
+    const tipo = tipoApp(ot.tipo);
+    setTipoProceso(tipo);
+    setProductoNombre(ot.producto);
+    setAnchoMm(ot.anchoMm ? String(Math.round(ot.anchoMm)) : '');
+    setLargoMm(ot.largoMm ? String(Math.round(ot.largoMm)) : '');
+    setCantidadPiezas(ot.piezas ? String(ot.piezas) : '');
+    if (!tiempoEditadoManual) {
+      const total = ot.pasos.reduce((a, p) => a + (p.tiempoEstimado || 0), 0);
+      setTiempoEstimadoMin(total ? String(Math.round(total)) : (tipo ? String(tiempoEstimadoTotalMin(tipo)) : ''));
+    }
+  }
 
   function handleTipoChange(valor) {
         setTipoProceso(valor);
@@ -39,13 +80,23 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
               return;
       }
 
-      const subtareasBase = procesosPlanta[tipoProceso] || [];
-        const subtareas = subtareasBase.map((s) => ({
+      // Con OT de Odoo: los pasos son sus órdenes de trabajo (con su id para mandar los tiempos).
+      // Sin OT: el checklist de siempre por tipo de proceso.
+      const pasosOt = otSel ? otSel.pasos.filter((p) => p.estado !== 'done' && p.estado !== 'cancel') : [];
+      const subtareas = pasosOt.length
+        ? pasosOt.map((p) => ({
+                proc: p.proc,
+                tiempoEstimado: p.tiempoEstimado,
+                estado: 'pendiente',
+                segmentos: [],
+                odoo_wo_id: p.woId,
+          }))
+        : (procesosPlanta[tipoProceso] || []).map((s) => ({
                 proc: s.proc,
                 tiempoEstimado: s.tiempoEstimado,
                 estado: 'pendiente',
                 segmentos: [],
-        }));
+          }));
 
       setGuardando(true);
         const { error: dbError } = await insertarProcesoConMedidas(
@@ -91,13 +142,29 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
               </p>
 
         <form onSubmit={handleSubmit}>
+          <div className="field">
+            <label>ORDEN DE TRABAJO (ODOO)</label>
+            <select value={otSel ? otSel.id : ''} onChange={(e) => elegirOt(e.target.value)}>
+              <option value="">
+                {otsEstado === 'cargando' ? 'Cargando OT de Odoo...' : otsEstado === 'error' ? 'No se pudo conectar con Odoo (captura a mano)' : 'Sin OT (captura a mano)'}
+              </option>
+              {ots.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.ot}{o.pedido ? ` · ${o.pedido}` : ''}{o.cliente ? ` · ${o.cliente}` : ''} · {o.piezas} pza · {o.tipo || 'sin tipo'}
+                </option>
+              ))}
+            </select>
+            {otSel && otSel.indicaciones && <p className="modal-sub">{otSel.indicaciones}</p>}
+          </div>
+
                         <div className="field">
                           <label>OPERADOR</label>
-              <input
-                placeholder="Tu nombre"
-                value={operador}
-                onChange={(e) => setOperador(e.target.value)}
-              />
+              <select value={operador} onChange={(e) => setOperador(e.target.value)}>
+                <option value="">Selecciona...</option>
+                {operadores.map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
                   </div>
 
           <div className="field">
@@ -211,7 +278,26 @@ export default function NuevoProcesoModal({ onClose, onCreated }) {
                     </label>
                             </div>
 
-{tipoProceso && (
+{otSel && otSel.pasos.length > 0 && (
+              <div className="subtask-preview">
+                <div className="subtask-preview-head">
+                  <span>Pasos de {otSel.ot} ({otSel.pasos.length})</span>
+                  <span className="subtask-preview-total mono">
+                    ~{Math.round(otSel.pasos.reduce((a, p) => a + (p.tiempoEstimado || 0), 0))} min
+                  </span>
+                </div>
+                <ul className="subtask-preview-list">
+                  {otSel.pasos.map((p) => (
+                    <li key={p.woId}>
+                      <span>{p.proc}{p.estado === 'done' ? ' ✓' : ''}</span>
+                      <span className="mono">{Math.round(p.tiempoEstimado || 0)} min</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+          )}
+
+{tipoProceso && !(otSel && otSel.pasos.length > 0) && (
               <div className="subtask-preview">
                 <div className="subtask-preview-head">
                   <span>Checklist ({procesosPlanta[tipoProceso].length} subtareas)</span>

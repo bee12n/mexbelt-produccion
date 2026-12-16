@@ -60,6 +60,53 @@ export default function Home() {
       return;
     }
     cargar();
+    sincronizarOdoo(r.id);
+  }
+
+  // Manda a Odoo los tramos de tiempo ya cerrados de los pasos que vienen de una OT
+  // (los que traen odoo_wo_id) y marca como hechos en Odoo los pasos completados.
+  // Cada tramo enviado se marca con odoo_id para no mandarlo dos veces. Si Odoo
+  // no contesta, se reintenta solo en el siguiente guardado.
+  async function sincronizarOdoo(id) {
+    const { data: fila } = await supabase.from('procesos').select('*').eq('id', id).single();
+    if (!fila || !fila.subtareas) return;
+    const logs = [];
+    const terminar = [];
+    fila.subtareas.forEach((s, i) => {
+      if (!s.odoo_wo_id) return;
+      (s.segmentos || []).forEach((seg, j) => {
+        if (seg.fin && !seg.odoo_id) {
+          logs.push({ i, j, woId: s.odoo_wo_id, operador: seg.operador || fila.operador, inicio: seg.inicio, fin: seg.fin });
+        }
+      });
+      if (s.estado === 'completado' && !s.odoo_terminado) terminar.push({ i, woId: s.odoo_wo_id });
+    });
+    if (!logs.length && !terminar.length) return;
+    try {
+      const res = await fetch('/api/odoo/tiempos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ logs, terminar }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error);
+      // Volver a leer la fila (pudo cambiar en otra tablet) y solo agregar las marcas.
+      const { data: actual } = await supabase.from('procesos').select('subtareas').eq('id', id).single();
+      if (!actual) return;
+      const subtareas = actual.subtareas.map((s, i) => ({
+        ...s,
+        segmentos: (s.segmentos || []).map((seg, jj) => {
+          const hit = j.logs.find((x) => x.i === i && x.j === jj && x.id && seg.inicio === logs.find((l) => l.i === i && l.j === jj)?.inicio);
+          return hit ? { ...seg, odoo_id: hit.id } : seg;
+        }),
+        ...(j.terminadas.includes(i) ? { odoo_terminado: true } : {}),
+      }));
+      await supabase.from('procesos').update({ subtareas }).eq('id', id);
+      const errores = j.logs.filter((x) => x.error);
+      if (errores.length) console.warn('Odoo no aceptó algunos tiempos:', errores);
+    } catch (e) {
+      console.warn('No se pudo mandar el tiempo a Odoo (se reintenta en el siguiente guardado):', e.message);
+    }
   }
 
   // Iniciar (o reanudar) una subtarea: pausa automáticamente cualquier otra que esté corriendo,
